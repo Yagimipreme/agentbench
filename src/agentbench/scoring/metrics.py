@@ -18,6 +18,7 @@ def aggregate(rows: Sequence[dict]) -> dict:
     ptok: list[int] = []
     ctok: list[int] = []
     errors = 0
+    clipped = 0
     for r in rows:
         for k, v in (r.get("scores") or {}).items():
             by_metric[k].append(float(v))
@@ -25,10 +26,19 @@ def aggregate(rows: Sequence[dict]) -> dict:
             lat.append(r["latency_ms"])
         if r.get("error"):
             errors += 1
+        if r.get("prompt_clipped"):
+            clipped += 1
         ptok.append(r.get("prompt_tokens") or 0)
         ctok.append(r.get("completion_tokens") or 0)
 
-    out: dict = {"n": len(rows), "errors": errors, "underpowered": not enough_samples(len(rows))}
+    out: dict = {
+        "n": len(rows),
+        "errors": errors,
+        # A run with clipped prompts is not a weaker result, it is a different
+        # experiment. Reported, never averaged away.
+        "prompts_clipped": clipped,
+        "underpowered": not enough_samples(len(rows)),
+    }
     for k, vals in sorted(by_metric.items()):
         mean, lo, hi = bootstrap_ci(vals)
         out[k] = round(mean, 4)

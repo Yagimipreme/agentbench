@@ -13,6 +13,7 @@ do in a separate terminal and never write down.
 
 from __future__ import annotations
 
+import time
 import typing
 from pathlib import Path
 
@@ -27,11 +28,13 @@ from textual.widgets import (
     Header,
     Input,
     Label,
+    ProgressBar,
     RadioButton,
     RadioSet,
     RichLog,
     Select,
     SelectionList,
+    Static,
 )
 
 from . import capabilities as caps
@@ -39,6 +42,7 @@ from . import config, runner
 from . import workloads as wl
 from .datasets import SOURCES, load_sessions, next_action_samples
 from .discovery import detect_all
+from .providers.ollama import PLACEMENTS
 from .scoring import BreakEven
 
 RESULTS = Path("results")
@@ -65,6 +69,8 @@ class AgentBenchTUI(App):
     #left { width: 42%; height: auto; border: round $accent; padding: 0 1; }
     #right { width: 1fr; height: auto; border: round $accent; padding: 0 1; }
     SelectionList { height: 10; }
+    #status { height: 1; color: $accent; padding: 0 1; }
+    #progress { height: 1; }
     #log { height: 8; border: round $primary; }
     #results { height: 1fr; border: round $success; }
     .hint { color: $text-muted; }
@@ -96,6 +102,10 @@ class AgentBenchTUI(App):
                 yield Select(
                     [(n, n) for n in caps.implemented()], id="task", allow_blank=False
                 )
+                yield Label("Placement  [dim](ollama only)[/]")
+                yield Select(
+                    [(p, p) for p in PLACEMENTS], id="placement", allow_blank=False
+                )
                 yield Label("Trace source  [dim](capability mode)[/]")
                 yield Select(
                     [(f"{n}  ({_source_count(n)} sessions)", n) for n in sorted(SOURCES)],
@@ -107,6 +117,8 @@ class AgentBenchTUI(App):
                 yield Label("Samples")
                 yield Input(value="10", id="limit")
                 yield Button("Run  (r)", variant="primary", id="run")
+        yield Static("idle", id="status")
+        yield ProgressBar(id="progress", total=100, show_eta=False)
         yield RichLog(id="log", markup=True, highlight=False)
         yield DataTable(id="results", zebra_stripes=True)
         yield Footer()
@@ -173,6 +185,8 @@ class AgentBenchTUI(App):
             return
         self.query_one("#run", Button).disabled = True
         self.query_one("#results", DataTable).clear()
+        self.query_one("#progress", ProgressBar).update(total=100, progress=0)
+        self.query_one("#status", Static).update("starting…")
         self._execute(mode, chosen, str(self.query_one("#task", Select).value))
 
     @work(thread=True)
@@ -188,13 +202,22 @@ class AgentBenchTUI(App):
         except Exception as e:  # noqa: BLE001 - surface it, never kill the app
             self.call_from_thread(log.write, f"[red]{type(e).__name__}: {e}[/]")
         finally:
+            self._status("done")
             self.call_from_thread(setattr, self.query_one("#run", Button), "disabled", False)
+
+    def _status(self, text: str) -> None:
+        self.call_from_thread(self.query_one("#status", Static).update, text)
+
+    def _progress(self, done: int, total: int) -> None:
+        bar = self.query_one("#progress", ProgressBar)
+        self.call_from_thread(bar.update, total=total, progress=done)
 
     def _row(self, run: str, metric: str, value: str) -> None:
         self.call_from_thread(self.query_one("#results", DataTable).add_row, run, metric, value)
 
     def _run_workload(self, task: str, log: RichLog) -> None:
         name, size = task.split(":", 1)
+        self._status(f"running {name}/{size} — generating fixture, then timing…")
         self.call_from_thread(log.write, f"running workload [b]{name}/{size}[/]…")
         res = runner.run_workload(wl.get(name), FIXTURES, size)
         samples = sorted(res.get("samples_ms") or [res.get("wall_ms", 0)])
@@ -212,6 +235,8 @@ class AgentBenchTUI(App):
         except ValueError:
             limit = 10
         source = str(self.query_one("#source", Select).value)
+        self._status(f"loading {source} corpus…")
+        self.call_from_thread(log.write, f"[dim]parsing {source} transcripts…[/]")
         samples = next_action_samples(load_sessions(source))[:limit]
         if not samples:
             self.call_from_thread(log.write, "[red]no samples — no pi traces found[/]")
@@ -220,21 +245,61 @@ class AgentBenchTUI(App):
         self.call_from_thread(
             log.write, f"{len(samples)} samples from {n_groups} session(s)"
         )
-        for name in chosen:
-            prov = self._detected[name].provider()
-            self.call_from_thread(log.write, f"[b]{name}[/] on {task}…")
-            out = runner.run_capability(
-                prov, cap, samples,
-                on_progress=lambda i, n, _m=name: self.call_from_thread(
-                    log.write, f"  {_m} {i}/{n}"
-                ) if i % 5 == 0 or i == n else None,
+        placement = str(self.query_one("#placement", Select).value)
+        if len(chosen) > 1:
+            # Sequential on purpose: concurrent models would contend for the
+            # same GPU/CPU and make every latency number meaningless.
+            self.call_from_thread(
+                log.write,
+                f"[dim]{len(chosen)} models, run one at a time: {', '.join(chosen)}[/]",
             )
+        for mi, name in enumerate(chosen, 1):
+            prov = self._detected[name].provider(placement)
+            self.call_from_thread(
+                log.write,
+                f"[b]{name}[/] ({mi}/{len(chosen)}) on {task} — "
+                f"{len(samples)} samples, placement={placement}",
+            )
+            t0 = time.perf_counter()
+            hits = [0]
+
+            def progress(i: int, n: int, row: dict, _m=name, _t0=t0, _h=hits, _mi=mi) -> None:
+                # Every sample, not every fifth: at ~10s per call a stride of 5
+                # is nearly a minute of silence, which reads as a hung run.
+                _h[0] += int((row.get("scores") or {}).get("top1", 0.0) == 1.0)
+                elapsed = time.perf_counter() - _t0
+                eta = (elapsed / i) * (n - i)
+                self._progress(i, n)
+                self._status(
+                    f"[{_mi}/{len(chosen)}] {_m}  {i}/{n}  "
+                    f"top1 {_h[0]}/{i}  {elapsed:.0f}s elapsed  ~{eta:.0f}s left"
+                )
+                flag = " [red]CLIPPED[/]" if row.get("prompt_clipped") else ""
+                err = f" [red]{row['error'][:40]}[/]" if row.get("error") else ""
+                self.call_from_thread(
+                    log.write,
+                    f"  {i}/{n} {row.get('latency_ms', 0):.0f}ms "
+                    f"{row.get('prompt_tokens', 0)}tok "
+                    f"{'[green]hit' if (row.get('scores') or {}).get('top1') else '[dim]miss'}[/]"
+                    f"{flag}{err}",
+                )
+
+            out = runner.run_capability(prov, cap, samples, on_progress=progress)
             s = out["summary"]
-            for key in ("n", "top1", "top3", "valid", "latency_p50_ms", "tokens_in_mean"):
+            for key in ("n", "top1", "top3", "valid", "latency_p50_ms",
+                        "tokens_in_mean", "prompts_clipped"):
                 if key in s:
                     self._row(name, key, str(s[key]))
             if ci := s.get("top1_ci"):
                 self._row(name, "top1 95% CI", f"{ci[0]:.2f} – {ci[1]:.2f}")
+            if (obs := s.get("placement_observed")) is not None:
+                self._row(name, "placement", f"{placement} requested / {obs} observed")
+                self._row(name, "on GPU", f"{s.get('gpu_fraction', 0) * 100:.0f}% of weights")
+                if placement == "gpu" and obs != "gpu":
+                    self._row(name, "WARNING", "asked for GPU, ran on CPU — is ollama-cuda installed?")
+            if s.get("prompts_clipped"):
+                self._row(name, "WARNING", f"{s['prompts_clipped']} prompt(s) hit the context "
+                                           "limit — scores are not trustworthy")
             if s.get("underpowered"):
                 self._row(name, "warning", "n too small to resolve 10pp")
             # The decision, not just the score: is it worth its own latency?
@@ -253,7 +318,10 @@ class AgentBenchTUI(App):
             self.call_from_thread(log.write, "[red]enter a prompt first[/]")
             return
         for name in chosen:
-            prov = self._detected[name].provider()
+            prov = self._detected[name].provider(
+                str(self.query_one("#placement", Select).value)
+            )
+            self._status(f"{name} — waiting for reply…")
             self.call_from_thread(log.write, f"[b]{name}[/]…")
             c = prov.complete([{"role": "user", "content": text}], max_tokens=512)
             if not c.ok:

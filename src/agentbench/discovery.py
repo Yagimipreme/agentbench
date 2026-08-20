@@ -27,14 +27,18 @@ class Detected:
     source: str  # "detected" | "configured"
     detail: str = ""
 
-    def to_spec(self) -> dict:
+    def to_spec(self, placement: str = "auto") -> dict:
         spec = {"kind": self.kind, "model": self.model, "base_url": self.base_url}
         if self.kind == "openai":
             spec["api_key_env"] = "OPENAI_API_KEY"
+        # Only Ollama exposes layer placement; other backends decide for
+        # themselves and would reject the kwarg.
+        if self.kind == "ollama" and placement != "auto":
+            spec["placement"] = placement
         return spec
 
-    def provider(self) -> Provider:
-        return build(self.name, self.to_spec())
+    def provider(self, placement: str = "auto") -> Provider:
+        return build(self.name, self.to_spec(placement))
 
 
 def detect_ollama(base_url: str = OLLAMA_DEFAULT, timeout: float = 2.0) -> list[Detected]:

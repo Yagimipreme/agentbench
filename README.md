@@ -121,6 +121,53 @@ There is no key to join them on, and Hive's own schema comments describe the
 transcript as a lossy browser-shaped rendering. Prefer the underlying pi JSONL
 where it exists.
 
+## Device placement (CPU / GPU / hybrid)
+
+Ollama offloads a chosen number of layers to the GPU; the TUI and CLI expose it
+as a placement:
+
+| placement | layers on GPU |
+|---|---|
+| `auto` | Ollama decides (its default) |
+| `cpu` | 0 |
+| `gpu` | all that fit |
+| `hybrid:N` | exactly N |
+
+```sh
+uv run agentbench run --cap next_action_closed --placement cpu
+uv run agentbench run --cap next_action_closed --placement hybrid:16
+```
+
+**Asking is not getting, so the result records both.** With a CPU-only Ollama
+build, or a card too small for the weights plus KV cache, `gpu` runs on the CPU
+and still returns a perfectly confident answer. After every run the provider
+reads `/api/ps` and reports `placement_observed` and `gpu_fraction` alongside
+what was requested; a mismatch is flagged, not averaged in.
+
+If `gpu` reports `cpu` on Arch, the usual cause is the CPU-only package —
+`ollama` rather than `ollama-cuda`. Check with:
+
+```sh
+journalctl -u ollama | grep "inference compute"   # library=cpu means no CUDA backend
+```
+
+**Multiple models run in sequence, never concurrently.** Two models sharing one
+GPU (or one CPU) contend for it, and every latency number becomes
+unattributable — which for a harness whose whole output is a latency-vs-accuracy
+trade would be self-defeating.
+
+## Context budget
+
+`num_ctx` is pinned explicitly (default 8192). Left unset, Ollama applies its
+own default of 4096 regardless of what the model supports and silently discards
+the overflow, so an oversized prompt still returns an answer from a model that
+saw only part of it. Every sample records `prompt_tokens` against the budget and
+`prompts_clipped` is reported per run.
+
+The trajectory window is bounded for the same reason: an unbounded prefix on a
+real Claude Code session reached **114k tokens**. The window keeps the most
+recent 24 events, because the tail is what predicts the next call.
+
 ## Two invariants worth keeping
 
 **Grouped splits, always.** Consecutive steps of one agent session are

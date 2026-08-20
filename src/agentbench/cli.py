@@ -79,6 +79,7 @@ def run(
     source: str = typer.Option("pi", "--source", help="trace source: pi | claude"),
     sessions: Path = typer.Option(None, "--sessions", help="session dir (default: the source's own)"),
     bash_reads: bool = typer.Option(False, "--bash-reads", help="claude: count read-only Bash as reads"),
+    placement: str = typer.Option("auto", "--placement", help="ollama: auto|cpu|gpu|hybrid:N"),
     config_path: Path = typer.Option(Path("models.toml"), "--config"),
 ) -> None:
     """Score models on one capability."""
@@ -99,9 +100,15 @@ def run(
         want = {m.strip() for m in models.split(",")}
         provs = {k: v for k, v in provs.items() if k in want}
 
+    if len(provs) > 1:
+        # One at a time: concurrent models contend for the same device and
+        # every latency number becomes unattributable.
+        console.print(f"[dim]{len(provs)} models, sequentially: {', '.join(provs)}[/]")
     results = []
-    for name, p in provs.items():
-        console.print(f"[bold]{name}[/] on {capability}…")
+    for mi, (name, p) in enumerate(provs.items(), 1):
+        if placement != "auto" and hasattr(p, "placement"):
+            p = type(p)(name=name, model=p.model, base_url=p.base_url, placement=placement)
+        console.print(f"[bold]{name}[/] ({mi}/{len(provs)}) on {capability}  placement={placement}…")
         with console.status(f"{name}") as status:
             results.append(
                 runner.run_capability(

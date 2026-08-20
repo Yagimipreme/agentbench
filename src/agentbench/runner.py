@@ -19,7 +19,7 @@ def run_capability(
     samples: list[Sample],
     *,
     max_tokens: int = 256,
-    on_progress: Callable[[int, int], None] | None = None,
+    on_progress: Callable[[int, int, dict], None] | None = None,
 ) -> dict:
     """Score one model on one capability. Never raises on a model failure.
 
@@ -28,33 +28,49 @@ def run_capability(
     not the run.
     """
     rows = []
+    budget = getattr(provider, "num_ctx", 0)
     for i, s in enumerate(samples, 1):
-        comp = provider.complete(cap.prompt(s), max_tokens=max_tokens)
+        messages = cap.prompt(s)
+        prompt_chars = sum(len(m["content"]) for m in messages)
+        comp = provider.complete(messages, max_tokens=max_tokens)
         if comp.ok:
             pred = cap.parse(comp.text)
             scores = cap.score(pred, s)
         else:
             pred, scores = None, {}
-        rows.append(
-            {
-                "sample_id": s.id,
-                "group": s.group,
-                "scores": scores,
-                "latency_ms": comp.latency_ms,
-                "prompt_tokens": comp.prompt_tokens,
-                "completion_tokens": comp.completion_tokens,
-                "error": comp.error,
-                "raw": (comp.text or "")[:500],
-                "predicted": (pred.ranked[:3] if pred else []),
-                "label": s.label,
-            }
-        )
+        # Silent clipping is the failure mode that produces a confident wrong
+        # number: the model answers from a prompt it only partly received, and
+        # nothing in the response says so. Flag it per sample so a run can be
+        # discarded rather than believed.
+        clipped = bool(budget and comp.prompt_tokens and comp.prompt_tokens >= budget - 8)
+        row = {
+            "sample_id": s.id,
+            "group": s.group,
+            "scores": scores,
+            "latency_ms": comp.latency_ms,
+            "prompt_tokens": comp.prompt_tokens,
+            "prompt_chars": prompt_chars,
+            "completion_tokens": comp.completion_tokens,
+            "context_budget": budget,
+            "prompt_clipped": clipped,
+            "error": comp.error,
+            "raw": (comp.text or "")[:500],
+            "predicted": (pred.ranked[:3] if pred else []),
+            "label": s.label,
+        }
+        rows.append(row)
         if on_progress:
-            on_progress(i, len(samples))
+            on_progress(i, len(samples), row)
+    summary = aggregate(rows)
+    # What the hardware actually did, not what was requested. A "gpu" run that
+    # silently executed on the CPU is a different measurement, and only the
+    # provider can tell us which happened.
+    if hasattr(provider, "placement_observed"):
+        summary.update(provider.placement_observed())
     return {
         "model": provider.name,
         "capability": cap.name,
-        "summary": aggregate(rows),
+        "summary": summary,
         "rows": rows,
     }
 

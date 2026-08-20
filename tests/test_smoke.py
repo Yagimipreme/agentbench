@@ -157,3 +157,116 @@ def test_bash_read_classifier_rejects_effectful_commands():
     assert not _bash_is_read_only("rm -rf /tmp/x")
     assert not _bash_is_read_only("git commit -m x")
     assert not _bash_is_read_only("grep x a | tee b")  # pipes to a writer
+
+
+class _FakeProvider:
+    """Deterministic stand-in so progress/clipping are testable without a model."""
+
+    name = "fake"
+    model = "fake"
+    num_ctx = 100
+
+    def __init__(self, prompt_tokens: int = 10, text: str = '{"ranked":[0]}') -> None:
+        self._pt = prompt_tokens
+        self._text = text
+
+    def complete(self, messages, **kw):
+        from agentbench.providers.base import Completion
+
+        return Completion(
+            text=self._text, model=self.model, latency_ms=1.0,
+            prompt_tokens=self._pt, completion_tokens=3, usage_reported=True,
+        )
+
+
+def test_progress_callback_fires_once_per_sample_with_the_row():
+    """Every sample, not every Nth: at ~10s/call a stride reads as a hung run."""
+    from agentbench import capabilities as c
+    from agentbench import runner
+    from agentbench.capabilities.base import Sample
+
+    cap = c.get("next_action_closed")
+    samples = [
+        Sample(id=str(i), group="g", payload={"events": [], "candidates": ["a", "b"]}, label="a")
+        for i in range(5)
+    ]
+    seen: list[tuple[int, int, bool]] = []
+    runner.run_capability(
+        _FakeProvider(), cap, samples,
+        on_progress=lambda i, n, row: seen.append((i, n, "latency_ms" in row)),
+    )
+    assert [s[0] for s in seen] == [1, 2, 3, 4, 5]
+    assert all(s[1] == 5 and s[2] for s in seen)
+
+
+def test_prompt_clipping_is_detected_and_reported():
+    """A prompt at the context limit was silently truncated by the server; a
+    score derived from it is a different experiment, not a weaker one."""
+    from agentbench import capabilities as c
+    from agentbench import runner
+    from agentbench.capabilities.base import Sample
+
+    cap = c.get("next_action_closed")
+    samples = [Sample(id="1", group="g", payload={"events": [], "candidates": ["a"]}, label="a")]
+
+    ok = runner.run_capability(_FakeProvider(prompt_tokens=10), cap, samples)
+    assert ok["summary"]["prompts_clipped"] == 0
+
+    over = runner.run_capability(_FakeProvider(prompt_tokens=100), cap, samples)
+    assert over["summary"]["prompts_clipped"] == 1
+    assert over["rows"][0]["prompt_clipped"] is True
+
+
+def test_trajectory_window_is_bounded():
+    """An unbounded prefix reached 114k tokens on a real Claude session, which a
+    local model silently truncates — scoring a prompt it never fully saw."""
+    from agentbench.capabilities.base import Sample
+    from agentbench.capabilities.next_action import DEFAULT_MAX_CHARS, NextActionOpen
+
+    events = [
+        {"role": "toolResult", "tool": "read", "result": "x" * 5000} for _ in range(200)
+    ]
+    s = Sample(id="1", group="g", payload={"events": events}, label="read {}")
+    size = sum(len(m["content"]) for m in NextActionOpen().prompt(s))
+    assert size < DEFAULT_MAX_CHARS + 2000, f"prompt not bounded: {size} chars"
+
+
+def test_trajectory_window_keeps_the_most_recent_events():
+    """The tail predicts the next call; dropping it would invert the task."""
+    from agentbench.capabilities.next_action import _render_trajectory
+
+    events = [{"role": "toolCall", "tool": f"t{i}", "args": {}} for i in range(100)]
+    out = _render_trajectory(events)
+    assert "t99" in out and "t0 " not in out
+    assert "earlier event(s) omitted" in out
+
+
+def test_placement_maps_to_ollama_layer_counts():
+    from agentbench.providers.ollama import PLACEMENTS, _num_gpu_for
+
+    assert _num_gpu_for("auto") is None      # let ollama decide
+    assert _num_gpu_for("cpu") == 0
+    assert _num_gpu_for("gpu") == 999
+    assert _num_gpu_for("hybrid:16") == 16
+    assert set(PLACEMENTS) >= {"auto", "cpu", "gpu"}
+
+
+def test_unknown_placement_is_rejected_not_silently_ignored():
+    import pytest
+
+    from agentbench.providers.ollama import _num_gpu_for
+
+    with pytest.raises(ValueError, match="unknown placement"):
+        _num_gpu_for("turbo")
+
+
+def test_placement_only_reaches_backends_that_understand_it():
+    """Only Ollama exposes layer placement; others would reject the kwarg."""
+    from agentbench.discovery import Detected
+
+    oll = Detected("m", "ollama", "m", "http://x", "detected")
+    assert oll.to_spec("cpu")["placement"] == "cpu"
+    assert "placement" not in oll.to_spec("auto")
+
+    api = Detected("m", "openai", "m", "http://x", "detected")
+    assert "placement" not in api.to_spec("gpu")

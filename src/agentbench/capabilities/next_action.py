@@ -33,7 +33,22 @@ def canonical(tool: str, args: dict[str, Any]) -> str:
     return f"{tool} {json.dumps(args, sort_keys=True, separators=(',', ':'))}"
 
 
-def _render_trajectory(events: list[dict]) -> str:
+# How much trajectory to show. Bounded for two reasons, and the second is the
+# one that bites: an unbounded prefix on a real Claude Code session reaches
+# 114k tokens, which a local 7B silently TRUNCATES to its num_ctx — reporting a
+# score for a model that never saw the relevant part of the trajectory. The
+# window keeps the TAIL, because recent events are what predict the next call.
+DEFAULT_MAX_EVENTS = 24
+DEFAULT_MAX_CHARS = 8000
+
+
+def _render_trajectory(
+    events: list[dict],
+    max_events: int = DEFAULT_MAX_EVENTS,
+    max_chars: int = DEFAULT_MAX_CHARS,
+) -> str:
+    dropped = max(0, len(events) - max_events)
+    events = events[-max_events:] if max_events else events
     lines = []
     for e in events:
         role = e.get("role", "?")
@@ -44,7 +59,14 @@ def _render_trajectory(events: list[dict]) -> str:
             lines.append(f"[result:{e.get('tool','?')}] {body[:280]}")
         else:
             lines.append(f"[{role}] {(e.get('text') or '').strip()[:400]}")
-    return "\n".join(lines)
+    if dropped:
+        lines.insert(0, f"[… {dropped} earlier event(s) omitted …]")
+    out = "\n".join(lines)
+    # Second bound: a few huge results can blow the budget even inside the
+    # event window. Trim from the FRONT so the newest events always survive.
+    if max_chars and len(out) > max_chars:
+        out = "[… truncated …]\n" + out[-max_chars:]
+    return out
 
 
 class NextActionClosed:

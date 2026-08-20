@@ -45,6 +45,10 @@ class Provider(Protocol):
 
     name: str
     model: str
+    # Usable prompt budget in tokens, when the provider knows it. The runner
+    # compares reported prompt_tokens against it and flags a scored sample whose
+    # prompt was silently clipped.
+    num_ctx: int
 
     def complete(
         self,
