@@ -8,4 +8,7 @@ __pycache__/
 /fixtures/
 /data/
 /results/
+# Your local model config. Tracked as models.example.toml instead: this is
+# where an API key eventually gets inlined by mistake.
+models.toml
 .env
