@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+# Generated fixture repos, corpora and run outputs are all local-only.
+# Traces may contain source, paths, commands and credentials — never commit them.
+/fixtures/
+/data/
+/results/
+.env
