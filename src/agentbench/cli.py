@@ -12,7 +12,7 @@ from rich.table import Table
 from . import capabilities as caps
 from . import config, report, runner
 from . import workloads as wl
-from .datasets import load_sessions, next_action_samples
+from .datasets import build_samples, load_sessions
 
 app = typer.Typer(add_completion=False, help="Benchmark LLMs on agentic sub-tasks.")
 console = Console()
@@ -89,7 +89,7 @@ def run(
         raise typer.Exit(1)
 
     kw = {"bash_reads": bash_reads} if source == "claude" else {}
-    samples = next_action_samples(load_sessions(source, sessions, **kw))[:limit]
+    samples = build_samples(cap.dataset, load_sessions(source, sessions, **kw))[:limit]
     if not samples:
         console.print("[red]no samples found.[/] Point --sessions at a pi session directory.")
         raise typer.Exit(1)

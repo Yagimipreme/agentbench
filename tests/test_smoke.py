@@ -270,3 +270,74 @@ def test_placement_only_reaches_backends_that_understand_it():
 
     api = Detected("m", "openai", "m", "http://x", "detected")
     assert "placement" not in api.to_spec("gpu")
+
+
+def test_every_capability_declares_a_dataset_that_exists():
+    from agentbench.datasets import BUILDERS
+
+    for name in caps.implemented():
+        ds = caps.get(name).dataset
+        assert ds in BUILDERS, f"{name} declares dataset {ds!r} with no builder"
+
+
+def _synthetic_sessions():
+    """A trajectory with a user request, reads, an edit and a test run."""
+    from agentbench.datasets.events import Event, Session
+
+    evs = [
+        Event("user", 1.0, text="Fix the running total helper in totals.py"),
+        Event("toolCall", 2.0, tool="read", call_id="c1", args={"path": "totals.py"}),
+        Event("toolResult", 3.0, tool="read", call_id="c1", result="def running_total(): ..."),
+        Event("toolCall", 4.0, tool="grep", call_id="c2", args={"pattern": "running_total"}),
+        Event("toolResult", 5.0, tool="grep", call_id="c2", result="totals.py:1"),
+        Event("toolCall", 6.0, tool="read", call_id="c3", args={"path": "test_totals.py"}),
+        Event("toolResult", 7.0, tool="read", call_id="c3", result="assert ..."),
+        Event("toolCall", 8.0, tool="write", call_id="c4", args={"path": "totals.py"}),
+        Event("toolResult", 9.0, tool="write", call_id="c4", result="ok"),
+        Event("toolCall", 10.0, tool="bash", call_id="c5", args={"command": "pytest -q"}),
+        Event("toolResult", 11.0, tool="bash", call_id="c5", result="1 passed"),
+        Event("toolCall", 12.0, tool="read", call_id="c6", args={"path": "totals.py"}),
+        Event("toolResult", 13.0, tool="read", call_id="c6", result="def running_total(): ..."),
+    ]
+    return [Session(id=f"s{i}", source="test", events=list(evs)) for i in range(3)]
+
+
+def test_each_capability_scores_a_correct_answer_as_one():
+    """The regression that motivated builders.
+
+    Feeding every capability the next-action dataset made code_localization
+    crash on a missing key and made phase_detection compare a phase against a
+    tool call — so a PERFECT answer scored 0.00 and was reported as a result.
+    A correct prediction must score 1.0 for every implemented capability.
+    """
+    from agentbench.datasets import build_samples
+
+    sessions = _synthetic_sessions()
+    for name in caps.implemented():
+        cap = caps.get(name)
+        samples = build_samples(cap.dataset, sessions)
+        assert samples, f"{name}: builder {cap.dataset!r} produced no samples"
+        s = samples[0]
+        cap.prompt(s)  # must not raise on its own payload shape
+
+        if name == "phase_detection":
+            text = '{"phase":"%s"}' % s.label
+        elif name == "next_action_open":
+            import json
+
+            tool, _, args = str(s.label).partition(" ")
+            text = json.dumps({"ranked": [{"tool": tool, "args": json.loads(args)}]})
+        else:
+            idx = s.payload["candidates"].index(s.label)
+            text = '{"ranked":[%d]}' % idx
+
+        score = cap.score(cap.parse(text), s)
+        assert score["top1"] == 1.0, f"{name}: a correct answer scored {score}"
+
+
+def test_phase_labels_come_from_observable_actions():
+    from agentbench.datasets.builders import phase_detection
+
+    samples = phase_detection(_synthetic_sessions(), window=3, stride=1)
+    assert samples
+    assert {s.label for s in samples} <= {"exploration", "edit", "verify", "stuck"}

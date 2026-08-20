@@ -73,6 +73,7 @@ class NextActionClosed:
     name = "next_action_closed"
     description = "Rank a supplied candidate set of next tool calls"
     implemented = True
+    dataset = "next_action"
 
     def prompt(self, sample: Sample) -> list[Message]:
         cands = sample.payload["candidates"]
@@ -115,6 +116,7 @@ class NextActionOpen:
     name = "next_action_open"
     description = "Generate the next tool call and arguments from scratch"
     implemented = True
+    dataset = "next_action"
 
     def __init__(self, tools: list[str] | None = None) -> None:
         self.tools = tools or ["read", "grep", "find", "ls", "list_symbols", "read_symbol"]

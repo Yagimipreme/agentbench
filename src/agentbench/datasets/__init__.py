@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import claude_traces, pi_traces
+from .builders import BUILDERS, build_samples
 from .events import READ_ONLY, Event, Session, next_action_samples
 
 SOURCES = {
@@ -28,6 +29,6 @@ def default_session_dir(source: str = "pi") -> Path:
 
 
 __all__ = [
-    "READ_ONLY", "SOURCES", "Event", "Session",
+    "BUILDERS", "READ_ONLY", "SOURCES", "Event", "Session", "build_samples",
     "default_session_dir", "load_sessions", "next_action_samples",
 ]

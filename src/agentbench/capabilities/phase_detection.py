@@ -17,6 +17,7 @@ class PhaseDetection:
     name = "phase_detection"
     description = "Classify agent phase: exploration / edit / verify / stuck"
     implemented = True
+    dataset = "phase_detection"
 
     def prompt(self, sample: Sample) -> list[Message]:
         recent = sample.payload["events"][-12:]

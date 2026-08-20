@@ -16,6 +16,7 @@ class CodeLocalization:
     name = "code_localization"
     description = "Rank candidate files/symbols by relevance to a task"
     implemented = True
+    dataset = "code_localization"
 
     def prompt(self, sample: Sample) -> list[Message]:
         cands = sample.payload["candidates"]

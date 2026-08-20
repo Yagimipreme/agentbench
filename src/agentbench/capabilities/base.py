@@ -80,6 +80,10 @@ class Capability(Protocol):
     name: str
     description: str
     implemented: bool
+    # Which sample builder produces the payload/label shape this capability
+    # scores. Pairing a capability with the wrong dataset used to crash
+    # (code_localization) or silently score zero (phase_detection).
+    dataset: str
 
     def prompt(self, sample: Sample) -> list[Message]: ...
     def parse(self, text: str) -> Prediction: ...
@@ -95,6 +99,7 @@ class NotImplementedCapability:
     """
 
     implemented = False
+    dataset = ""
 
     def __init__(self, name: str, description: str, blocked_on: str = "") -> None:
         self.name = name

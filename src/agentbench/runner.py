@@ -62,6 +62,17 @@ def run_capability(
         if on_progress:
             on_progress(i, len(samples), row)
     summary = aggregate(rows)
+    # Majority-class baseline. Without it a 70% score on a corpus that is 72%
+    # one label reads as competence when it is worse than a constant answer —
+    # and the phase corpus really is that skewed (verify 1786, edit 642,
+    # exploration 56, stuck 0).
+    labels = [s.label for s in samples]
+    if labels and len(set(labels)) <= 12:
+        top = max(set(labels), key=labels.count)
+        summary["majority_baseline"] = round(labels.count(top) / len(labels), 4)
+        summary["majority_label"] = str(top)[:60]
+        if "top1" in summary:
+            summary["beats_baseline"] = bool(summary["top1"] > summary["majority_baseline"])
     # What the hardware actually did, not what was requested. A "gpu" run that
     # silently executed on the CPU is a different measurement, and only the
     # provider can tell us which happened.

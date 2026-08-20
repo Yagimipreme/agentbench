@@ -40,7 +40,7 @@ from textual.widgets import (
 from . import capabilities as caps
 from . import config, runner
 from . import workloads as wl
-from .datasets import SOURCES, load_sessions, next_action_samples
+from .datasets import SOURCES, build_samples, load_sessions
 from .discovery import detect_all
 from .providers.ollama import PLACEMENTS
 from .scoring import BreakEven
@@ -236,10 +236,16 @@ class AgentBenchTUI(App):
             limit = 10
         source = str(self.query_one("#source", Select).value)
         self._status(f"loading {source} corpus…")
-        self.call_from_thread(log.write, f"[dim]parsing {source} transcripts…[/]")
-        samples = next_action_samples(load_sessions(source))[:limit]
+        self.call_from_thread(
+            log.write, f"[dim]parsing {source} transcripts → {cap.dataset} samples…[/]"
+        )
+        samples = build_samples(cap.dataset, load_sessions(source))[:limit]
         if not samples:
-            self.call_from_thread(log.write, "[red]no samples — no pi traces found[/]")
+            self.call_from_thread(
+                log.write,
+                f"[red]no {cap.dataset} samples could be built from the {source} corpus[/] — "
+                "try the other trace source",
+            )
             return
         n_groups = len({s.group for s in samples})
         self.call_from_thread(
@@ -287,11 +293,15 @@ class AgentBenchTUI(App):
             out = runner.run_capability(prov, cap, samples, on_progress=progress)
             s = out["summary"]
             for key in ("n", "top1", "top3", "valid", "latency_p50_ms",
-                        "tokens_in_mean", "prompts_clipped"):
+                        "tokens_in_mean", "prompts_clipped", "majority_baseline"):
                 if key in s:
                     self._row(name, key, str(s[key]))
             if ci := s.get("top1_ci"):
                 self._row(name, "top1 95% CI", f"{ci[0]:.2f} – {ci[1]:.2f}")
+            if s.get("majority_baseline") is not None and "top1" in s:
+                verdict = "beats it" if s.get("beats_baseline") else "WORSE than always guessing"
+                self._row(name, "vs majority class",
+                          f"{s['top1']:.2f} vs {s['majority_baseline']:.2f} ({verdict})")
             if (obs := s.get("placement_observed")) is not None:
                 self._row(name, "placement", f"{placement} requested / {obs} observed")
                 self._row(name, "on GPU", f"{s.get('gpu_fraction', 0) * 100:.0f}% of weights")
