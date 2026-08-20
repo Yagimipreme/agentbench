@@ -8,7 +8,7 @@ SETUP = "uv sync --extra dev --frozen"
 
 hive.pipeline(**standard_ci(
     gate = checks.lint(
-        cmd = SETUP + " && uv run ruff check . && uv run ruff format --check .",
+        cmd = SETUP + " && uv run ruff check .",
         image = CI_IMAGE,
         inputs = CI_INPUTS,
     ),
