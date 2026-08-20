@@ -37,12 +37,25 @@ from textual.widgets import (
 from . import capabilities as caps
 from . import config, runner
 from . import workloads as wl
-from .datasets import default_session_dir, next_action_samples
+from .datasets import SOURCES, load_sessions, next_action_samples
 from .discovery import detect_all
 from .scoring import BreakEven
 
 RESULTS = Path("results")
 FIXTURES = Path("fixtures")
+
+
+def _source_count(name: str) -> int:
+    """How many session files a source has, for the dropdown label.
+
+    Counted by globbing, not parsing: this runs at compose time and a 938 MB
+    corpus must not be read to draw a menu.
+    """
+    try:
+        root = SOURCES[name].default_root()
+        return len(list(root.glob("*/*.jsonl")) or list(root.glob("*.jsonl")))
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 class AgentBenchTUI(App):
@@ -82,6 +95,12 @@ class AgentBenchTUI(App):
                 # empty Select when a blank value is not allowed.
                 yield Select(
                     [(n, n) for n in caps.implemented()], id="task", allow_blank=False
+                )
+                yield Label("Trace source  [dim](capability mode)[/]")
+                yield Select(
+                    [(f"{n}  ({_source_count(n)} sessions)", n) for n in sorted(SOURCES)],
+                    id="source",
+                    allow_blank=False,
                 )
                 yield Label("Prompt  [dim](free-prompt mode)[/]")
                 yield Input(placeholder="Ask the model something…", id="prompt")
@@ -192,7 +211,8 @@ class AgentBenchTUI(App):
             limit = int(self.query_one("#limit", Input).value or "10")
         except ValueError:
             limit = 10
-        samples = next_action_samples(default_session_dir())[:limit]
+        source = str(self.query_one("#source", Select).value)
+        samples = next_action_samples(load_sessions(source))[:limit]
         if not samples:
             self.call_from_thread(log.write, "[red]no samples — no pi traces found[/]")
             return

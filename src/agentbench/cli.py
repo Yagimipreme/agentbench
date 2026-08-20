@@ -12,7 +12,7 @@ from rich.table import Table
 from . import capabilities as caps
 from . import config, report, runner
 from . import workloads as wl
-from .datasets import default_session_dir, next_action_samples
+from .datasets import load_sessions, next_action_samples
 
 app = typer.Typer(add_completion=False, help="Benchmark LLMs on agentic sub-tasks.")
 console = Console()
@@ -76,7 +76,9 @@ def run(
     capability: str = typer.Option("next_action_closed", "--cap"),
     models: str = typer.Option("", "--models", help="comma-separated; default all enabled"),
     limit: int = typer.Option(50, "--limit", help="max samples"),
-    sessions: Path = typer.Option(None, "--sessions", help="pi session dir"),
+    source: str = typer.Option("pi", "--source", help="trace source: pi | claude"),
+    sessions: Path = typer.Option(None, "--sessions", help="session dir (default: the source's own)"),
+    bash_reads: bool = typer.Option(False, "--bash-reads", help="claude: count read-only Bash as reads"),
     config_path: Path = typer.Option(Path("models.toml"), "--config"),
 ) -> None:
     """Score models on one capability."""
@@ -85,7 +87,8 @@ def run(
         console.print(f"[red]{capability} is a stub[/] — blocked on: {cap.blocked_on}")
         raise typer.Exit(1)
 
-    samples = next_action_samples(sessions or default_session_dir())[:limit]
+    kw = {"bash_reads": bash_reads} if source == "claude" else {}
+    samples = next_action_samples(load_sessions(source, sessions, **kw))[:limit]
     if not samples:
         console.print("[red]no samples found.[/] Point --sessions at a pi session directory.")
         raise typer.Exit(1)

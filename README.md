@@ -35,7 +35,7 @@ src/agentbench/
   capabilities/  the 10 use cases (3 implemented, 7 stubs that say why)
   workloads/     real, timed operations on generated fixtures
   scoring/       top-k, bootstrap CIs, grouped splits, break-even
-  datasets/      pi JSONL -> samples
+  datasets/      one adapter per agent harness -> one Event schema
   discovery.py   what is reachable right now, vs what is configured
   tui.py         interactive front end (textual)
 ```
@@ -87,6 +87,39 @@ kind = "vllm"
 model = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
 base_url = "http://localhost:8001/v1"
 ```
+
+## Trace sources
+
+Agent harnesses record the same underlying thing — an ordered stream of tool
+calls, their results, and the text around them — in different shapes.
+`datasets/events.py` defines one normalised `Event`; each harness gets a small
+adapter that yields them. Sample construction, candidate pools, grouping and
+labelling are shared, so a new harness is one file.
+
+| source | join key | timestamps | notes |
+|---|---|---|---|
+| `pi` | `toolCallId` | epoch ms | `~/.pi/agent/sessions` |
+| `claude` | `tool_use_id` | ISO-8601 | `~/.claude/projects` |
+
+```sh
+uv run agentbench run --cap next_action_closed --source claude --bash-reads
+```
+
+**`--bash-reads` matters more than it looks.** In permissive modes Claude Code
+does most file reading through `Bash` (`cat`, `sed -n`, `grep`) rather than the
+`Read` tool — measured here at 6,574 `Bash` calls against 587 `Read`. A
+next-read benchmark built only on `Read` therefore measures a minority of the
+reads that actually happened; the flag reclassifies provably-observing Bash
+commands as reads and roughly doubles the usable corpus. The classifier is
+deliberately conservative: any redirect, pipe-to-writer, or unlisted head
+command counts as effectful.
+
+**Hive is the obvious third adapter, with one caveat.** Its transcript
+(`agent_session_events`) carries tool args and results but no call id; its
+`agent-events.jsonl` carries the call id and lifecycle timings but no args.
+There is no key to join them on, and Hive's own schema comments describe the
+transcript as a lossy browser-shaped rendering. Prefer the underlying pi JSONL
+where it exists.
 
 ## Two invariants worth keeping
 

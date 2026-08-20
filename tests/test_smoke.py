@@ -100,3 +100,60 @@ def test_workload_runs_from_a_relative_root(tmp_path, monkeypatch):
     assert out["error"] is None
     # Exit 1 = the fixture bug was detected. Exit 4 = pytest never ran.
     assert out["detail"]["exit_code"] == 1, out["detail"]
+
+
+def test_both_trace_sources_registered():
+    from agentbench.datasets import SOURCES
+
+    assert set(SOURCES) == {"pi", "claude"}
+
+
+def test_adapters_normalise_to_one_schema(tmp_path):
+    """A pi trace and a Claude trace must produce the same Event shape."""
+    import json
+
+    from agentbench.datasets import claude_traces, pi_traces
+
+    pi_file = tmp_path / "s" / "a.jsonl"
+    pi_file.parent.mkdir()
+    pi_file.write_text(
+        json.dumps({"type": "message", "message": {"role": "assistant", "timestamp": 1000,
+                    "content": [{"type": "toolCall", "id": "c1", "name": "read",
+                                 "arguments": '{"path":"x.go"}'}]}}) + "\n"
+        + json.dumps({"type": "message", "message": {"role": "toolResult", "timestamp": 1200,
+                      "toolCallId": "c1", "toolName": "read", "content": "ok"}}) + "\n"
+    )
+    cc_file = tmp_path / "p" / "b.jsonl"
+    cc_file.parent.mkdir()
+    cc_file.write_text(
+        json.dumps({"type": "assistant", "timestamp": "2026-08-20T09:00:00.000Z",
+                    "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Read",
+                                             "input": {"path": "x.go"}}]}}) + "\n"
+        + json.dumps({"type": "user", "timestamp": "2026-08-20T09:00:01.000Z",
+                      "message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
+                                               "content": "ok"}]}}) + "\n"
+    )
+    pe = list(pi_traces.iter_events(pi_file))
+    ce = list(claude_traces.iter_events(cc_file))
+    for evs in (pe, ce):
+        assert [e.role for e in evs] == ["toolCall", "toolResult"]
+        assert evs[0].args == {"path": "x.go"}
+        assert evs[0].call_id == evs[1].call_id  # the join key holds
+        assert isinstance(evs[0].ts, float)      # both normalised to epoch ms
+
+
+def test_credential_shaped_args_are_redacted():
+    from agentbench.datasets.events import parse_args
+
+    assert parse_args('{"path":"x","api_key":"sk-live"}') == {"path": "x", "api_key": "<redacted>"}
+
+
+def test_bash_read_classifier_rejects_effectful_commands():
+    from agentbench.datasets.claude_traces import _bash_is_read_only
+
+    assert _bash_is_read_only("grep -rn foo internal/")
+    assert _bash_is_read_only("sed -n '1,20p' a.go")
+    assert not _bash_is_read_only("cat a > b")        # redirect writes
+    assert not _bash_is_read_only("rm -rf /tmp/x")
+    assert not _bash_is_read_only("git commit -m x")
+    assert not _bash_is_read_only("grep x a | tee b")  # pipes to a writer
