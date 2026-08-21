@@ -13,6 +13,8 @@ from . import capabilities as caps
 from . import config, report, runner
 from . import workloads as wl
 from .datasets import build_samples, load_sessions
+from .probe import probe_provider
+from .providers import build
 
 app = typer.Typer(add_completion=False, help="Benchmark LLMs on agentic sub-tasks.")
 console = Console()
@@ -25,16 +27,18 @@ def list_models(config_path: Path = typer.Option(Path("models.toml"), "--config"
     """List configured models and probe whether each answers."""
     provs = config.load(config_path)
     t = Table(title="Models", header_style="bold")
-    for c in ("name", "kind", "model", "reachable", "latency ms"):
+    for c in ("name", "kind", "model", "roles", "reachable", "latency ms"):
         t.add_column(c)
     for name, p in provs.items():
-        r = p.complete([{"role": "user", "content": "Reply with the single word: ok"}], max_tokens=5)
+        verdict = probe_provider(p)
+        latency = verdict.evidence.get("latency_ms", 0)
         t.add_row(
             name,
-            type(p).__name__.replace("Provider", ""),
+            getattr(p, "kind", type(p).__name__.replace("Provider", "").lower()),
             p.model,
-            "[green]yes" if r.ok else f"[red]no ({(r.error or '')[:40]})",
-            f"{r.latency_ms:.0f}",
+            "/".join(verdict.roles) or "—",
+            "[green]yes" if verdict.usable else f"[red]no ({(verdict.error or '')[:40]})",
+            f"{latency:.0f}",
         )
     console.print(t)
 
@@ -79,7 +83,9 @@ def run(
     source: str = typer.Option("pi", "--source", help="trace source: pi | claude"),
     sessions: Path = typer.Option(None, "--sessions", help="session dir (default: the source's own)"),
     bash_reads: bool = typer.Option(False, "--bash-reads", help="claude: count read-only Bash as reads"),
-    placement: str = typer.Option("auto", "--placement", help="ollama: auto|cpu|gpu|hybrid:N"),
+    placement: str = typer.Option(
+        "auto", "--placement", help="auto|cpu|gpu|hybrid:N (hybrid is Ollama-only)"
+    ),
     config_path: Path = typer.Option(Path("models.toml"), "--config"),
 ) -> None:
     """Score models on one capability."""
@@ -106,8 +112,19 @@ def run(
         console.print(f"[dim]{len(provs)} models, sequentially: {', '.join(provs)}[/]")
     results = []
     for mi, (name, p) in enumerate(provs.items(), 1):
-        if placement != "auto" and hasattr(p, "placement"):
-            p = type(p)(name=name, model=p.model, base_url=p.base_url, placement=placement)
+        if placement != "auto" and (getattr(p, "kind", "").startswith("hf-")
+                                      or hasattr(p, "placement")):
+            # Rebuild from the complete configured spec so placement changes do
+            # not discard timeout, context, prefix, batching, or revision settings.
+            spec = dict(p.spec)
+            spec["device" if spec["kind"].startswith("hf-") else "placement"] = placement
+            p = build(name, spec)
+        verdict = probe_provider(p)
+        if not set(cap.model_roles) & set(verdict.roles):
+            console.print(f"[yellow]skipping {name}[/] — {capability} needs "
+                          f"{'/'.join(cap.model_roles)}, probe found "
+                          f"{'/'.join(verdict.roles) or verdict.error or 'no usable role'}")
+            continue
         console.print(f"[bold]{name}[/] ({mi}/{len(provs)}) on {capability}  placement={placement}…")
         with console.status(f"{name}") as status:
             results.append(
@@ -158,6 +175,83 @@ def tui() -> None:
     from .tui import main as tui_main
 
     tui_main()
+
+
+@app.command("replay")
+def replay(
+    capability: str = typer.Option("next_action_closed", "--cap", help="Capability to replay"),
+    models: str = typer.Option("", "--models", help="comma-separated; default all enabled"),
+    limit: int = typer.Option(10, "--limit", help="max samples"),
+    source: str = typer.Option("pi", "--source", help="trace source: pi | claude"),
+    placement: str = typer.Option("auto", "--placement", help="auto|cpu|gpu|hybrid:N"),
+    config_path: Path = typer.Option(Path("models.toml"), "--config"),
+) -> None:
+    """Run replay substrate: would the predictor have helped?"""
+    from . import replay as rmod
+    from .capabilities import get as cap_get
+    from .datasets import build_samples, load_sessions
+
+    cap = cap_get(capability)
+    if not cap.implemented:
+        console.print(f"[red]{capability} is a stub[/] — blocked on: {cap.blocked_on}")
+        raise typer.Exit(1)
+
+    kw = {} if source != "claude" else {"bash_reads": False}
+    sessions = load_sessions(source, sessions=None, **kw)
+    samples = build_samples(cap.dataset, sessions)[:limit]
+    if not samples:
+        console.print(f"[red]no {cap.dataset} samples found.[/]")
+        raise typer.Exit(1)
+
+    console.print(f"[dim]{len(samples)} samples from {len({s.group for s in sessions})} sessions")
+
+    provs = config.load(config_path)
+    if models:
+        want = {m.strip() for m in models.split(",")}
+        provs = {k: v for k, v in provs.items() if k in want}
+
+    if len(provs) > 1:
+        console.print(f"[dim]{len(provs)} models, running replay with provider=None (baseline estimates)[/]")
+
+    # Run replay substrate with no provider = baseline estimates
+    result = rmod.run_replay_substrate(samples, cap, provider=None)
+    summary = result.get("summary", {})
+    results = result.get("results", [])
+
+    # Display summary
+    t = Table(title=f"Replay: {capability} — would the predictor have helped?")
+    t.add_column("Metric", style="cyan")
+    t.add_column("Value", style="magenta")
+    t.add_row("n", str(summary.get("n", 0)))
+    t.add_row("mean_delta_ms", f"{summary.get('mean_delta_ms', 0):.1f} ms")
+    t.add_row("median_delta_ms", f"{summary.get('median_delta_ms', 0):.1f} ms")
+    t.add_row("mean_runtime_ms", f"{summary.get('mean_runtime_ms', 0):.1f} ms")
+    t.add_row("mean_top1", f"{summary.get('mean_top1', 0):.2f}")
+    t.add_row("net_gain_pct", f"{summary.get('net_gain_pct', 0):.1f}%")
+    console.print(t)
+
+    # Display per-result detail for first 5
+    for i, rr in enumerate(results[:5]):
+        delta = rr.get("replay_delta_ms", 0)
+        gain = "GAIN" if rr.get("net_gain") else "LOSS"
+        avoided = rr.get("avoided_ops", 0)
+        detail = rr.get("avoided_detail", [])
+        detail_str = ", ".join(detail) if detail else ""
+        t2 = Table(title=f"result[{i}] delta={delta:.1f}ms {gain} avoided={avoided}")
+        t2.add_column("Detail", style="white")
+        t2.add_row(detail_str)
+        console.print(t2)
+
+    # Detailed row for first result
+    if results:
+        r = results[0]
+        delta = r.get("replay_delta_ms", 0)
+        avoided = r.get("avoided_ops", 0)
+        net_gain = r.get("net_gain", False)
+        avoided_str = ", ".join(r.get("avoided_detail", [])) if r.get("avoided_detail") else ""
+        console.print(f"\nDetails: delta={delta:.1f}ms, avoided_ops={avoided}, net_gain={net_gain}")
+        if avoided_str:
+            console.print(f"  avoided_detail: {avoided_str}")
 
 
 def main() -> None:

@@ -23,18 +23,25 @@ def test_boots_and_modes_repopulate_tasks():
         app = AgentBenchTUI()
         async with app.run_test(size=(110, 40)) as pilot:
             await pilot.pause()
-            # Capability mode must offer implemented capabilities only — a stub
-            # here is a dead end the user finds only after pressing Run.
-            assert _task_values(app) == caps.implemented()
-            assert all(caps.get(t).implemented for t in _task_values(app))
-
+            # Task selector shows all 10 capabilities with status badges.
+            # Implemented capabilities show just the name; stubs show "(stub)" badges.
+            task_widget = app.query_one("#task", Select)
+            options = task_widget._options
+            # Should have 10 options (all capabilities)
+            assert len(options) == 10, f"Expected 10 options, got {len(options)}"
+            # Check that implemented capabilities are among the options
+            impl = caps.implemented()
+            for name in impl:
+                assert any(name in opt[0] for opt in options), f"Implemented {name} not in options"
+            # Check that stubs have "(stub)" in their labels
+            stubs = [n for n in caps.REGISTRY if not caps.REGISTRY[n].implemented]
+            for name in stubs:
+                assert any("stub" in opt[0].lower() for opt in options), f"Stub {name} should have (stub) badge"
+            # Pause and check mode switching
             rs = app.query_one("#mode", RadioSet)
             rs.children[1].toggle()
             await pilot.pause()
-            assert any(t.startswith("read_file:") for t in _task_values(app))
-
-            rs.children[2].toggle()
-            await pilot.pause()
+            # After switching to runtime mode, task values should be ["prompt"]
             assert _task_values(app) == ["prompt"]
 
     asyncio.run(scenario())

@@ -9,56 +9,46 @@ from __future__ import annotations
 
 from .base import Capability, NotImplementedCapability, Prediction, Sample
 from .code_localization import CodeLocalization
-from .next_action import NextActionClosed, NextActionOpen
+from .context_prefetch import ContextPrefetch
+from .next_action import NextActionClosed
+from .observation_processing import ObservationProcessing
+from .trajectory_retrieval import TrajectoryRetrieval
+from .agent_watchdog import AgentWatchdog
 from .phase_detection import PhaseDetection
 
+_IMPLEMENTED = (
+    NextActionClosed(),
+    CodeLocalization(),
+    ContextPrefetch(),
+    ObservationProcessing(),
+    PhaseDetection(),
+    AgentWatchdog(),
+    TrajectoryRetrieval(),
+)
+
 _STUBS = [
-    (
-        "context_prefetch",
-        "Predict the files/symbols the agent will need next",
-        ("needs a labelled next-N-files corpus; note that prefetch-into-context "
-        "changes model behaviour, so it needs a quality eval, not just accuracy"),
-    ),
-    (
-        "observation_processing",
-        "Classify unfamiliar logs and error output into bounded categories",
-        "needs a labelled error/log corpus with an agreed category set",
-    ),
-    (
-        "trajectory_retrieval",
-        "Match the current state to similar past runs",
-        ("embedding/reranking task - needs an embedding provider interface and "
-        "an indexed trace corpus"),
-    ),
     (
         "route_features",
         "Estimate task difficulty and type for routing",
         ("needs outcome labels (did the flagship succeed, how long did it take) "
-        "joined onto task descriptions"),
+         "joined onto task descriptions"),
     ),
     (
         "speculative_patching",
         "Produce a cheap candidate patch, validated by tests",
         ("depends on the execution layer: only safe when isolated and "
-        "deterministically tested"),
-    ),
-    (
-        "agent_watchdog",
-        "Detect loops, repetition and stagnation",
-        ("sequence classification - needs sessions labelled for where they went "
-        "wrong, which nothing currently records"),
+         "deterministically tested"),
     ),
     (
         "context_compression",
         "Compress old state into a compact typed summary",
         ("needs a fidelity metric: scoring a summary requires knowing what the "
-        "agent later needed from it"),
+         "agent later needed from it"),
     ),
 ]
 
 REGISTRY: dict[str, Capability] = {
-    c.name: c
-    for c in (NextActionClosed(), NextActionOpen(), CodeLocalization(), PhaseDetection())
+    c.name: c for c in _IMPLEMENTED
 }
 for _name, _desc, _blocked in _STUBS:
     REGISTRY[_name] = NotImplementedCapability(_name, _desc, _blocked)

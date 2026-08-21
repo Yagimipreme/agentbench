@@ -7,7 +7,20 @@ Adding a model must never require an edit here.
 from __future__ import annotations
 
 from .anthropic import AnthropicProvider
-from .base import Completion, Message, Provider
+from .base import (
+    CHAT,
+    EMBEDDING,
+    RERANKING,
+    ROLES,
+    Completion,
+    Embedder,
+    Embedding,
+    Message,
+    Provider,
+    Ranking,
+    Reranker,
+)
+from .hf_local import HFEmbedder, HFReranker
 from .ollama import OllamaProvider
 from .openai_compat import OpenAICompatProvider
 
@@ -20,6 +33,8 @@ KINDS = {
     "codex": OpenAICompatProvider,
     "anthropic": AnthropicProvider,
     "ollama": OllamaProvider,
+    "hf-embedding": HFEmbedder,
+    "hf-reranker": HFReranker,
 }
 
 
@@ -30,7 +45,17 @@ def build(name: str, spec: dict) -> Provider:
         raise ValueError(f"model {name!r}: unknown kind {kind!r} (known: {', '.join(sorted(KINDS))})")
     kwargs = {k: v for k, v in spec.items() if k != "kind"}
     kwargs.setdefault("model", name)
-    return KINDS[kind](name=name, **kwargs)
+    provider = KINDS[kind](name=name, **kwargs)
+    # Discovery receives instantiated configured providers. Retain both the
+    # discriminator and the complete resolved spec so applying placement later
+    # never drops configured timeouts, context budgets, or HF prefixes.
+    provider.kind = kind
+    provider.spec = {"kind": kind, **kwargs}
+    return provider
 
 
-__all__ = ["KINDS", "Completion", "Message", "Provider", "build"]
+__all__ = [
+    "CHAT", "EMBEDDING", "KINDS", "RERANKING", "ROLES",
+    "Completion", "Embedder", "Embedding", "Message", "Provider", "Ranking",
+    "Reranker", "build",
+]

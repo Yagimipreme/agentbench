@@ -84,6 +84,10 @@ class Capability(Protocol):
     # scores. Pairing a capability with the wrong dataset used to crash
     # (code_localization) or silently score zero (phase_detection).
     dataset: str
+    # Which model roles can serve this capability. A ranking-shaped task can be
+    # answered by a chat model, a bi-encoder or a cross-encoder, and comparing
+    # those three IS the experiment — so it is a tuple, not a single value.
+    model_roles: tuple[str, ...]
 
     def prompt(self, sample: Sample) -> list[Message]: ...
     def parse(self, text: str) -> Prediction: ...
@@ -100,6 +104,7 @@ class NotImplementedCapability:
 
     implemented = False
     dataset = ""
+    model_roles = ()
 
     def __init__(self, name: str, description: str, blocked_on: str = "") -> None:
         self.name = name
@@ -121,3 +126,15 @@ def topk_scores(ranked: list[Any], label: Any, ks: tuple[int, ...] = (1, 3)) -> 
     out = {f"top{k}": float(label in ranked[:k]) for k in ks}
     out["rank"] = float(ranked.index(label) + 1) if label in ranked else 0.0
     return out
+
+
+def cosine_rank(query_vec: list[float], doc_vecs: list[list[float]]) -> list[int]:
+    """Indices of documents by descending cosine similarity.
+
+    Vectors arrive L2-normalised from the embedder, so the dot product IS the
+    cosine and no second normalisation is needed.
+    """
+    scored = [(sum(q * d for q, d in zip(query_vec, dv, strict=False)), i)
+              for i, dv in enumerate(doc_vecs)]
+    scored.sort(key=lambda t: -t[0])
+    return [i for _, i in scored]

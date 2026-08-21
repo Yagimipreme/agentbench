@@ -16,6 +16,8 @@ from .base import Completion, Message
 
 
 class OpenAICompatProvider:
+    roles = ("chat",)
+
     def __init__(
         self,
         name: str,

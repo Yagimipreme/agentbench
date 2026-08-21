@@ -93,11 +93,20 @@ def next_action_samples(
     """
     sessions = list(sessions)
     pool: set[str] = set()
+    # The tool NAMES this corpus actually uses. Harnesses disagree on spelling
+    # (pi "read" vs Claude Code "Read"), so a hardcoded vocabulary makes the
+    # open-generation task unwinnable on the other source: the prompt offers
+    # names the labels can never contain, and tool accuracy is pinned at zero
+    # for reasons that have nothing to do with the model.
+    vocab: set[str] = set()
     for s in sessions:
         for e in s.events:
             if e.role == "toolCall" and (not read_only or e.tool in READ_ONLY):
                 pool.add(canonical(e.tool or "?", e.args))
+                if e.tool:
+                    vocab.add(e.tool)
     ordered_pool = sorted(pool)
+    ordered_vocab = sorted(vocab)
 
     out: list[Sample] = []
     for s in sessions:
@@ -115,6 +124,7 @@ def next_action_samples(
                     payload={
                         "events": [ev.as_prompt_dict() for ev in s.events[:i]],
                         "candidates": sorted([label, *distractors]),
+                        "tools": ordered_vocab,
                     },
                     label=label,
                     meta={"tool": e.tool, "source": s.source},

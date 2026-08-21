@@ -7,10 +7,35 @@ worth attempting, which makes it the harness's canary.
 
 from __future__ import annotations
 
+import re
 from ..providers.base import Message
 from .base import Prediction, Sample, extract_json
 
 PHASES = ("exploration", "edit", "verify", "stuck")
+
+# ---------------------------------------------------------------------------
+# Baselines (mandatory per taxonomy)
+# ---------------------------------------------------------------------------
+
+def keyword_phase_baseline(events: list) -> str:
+    """Keyword-based phase baseline: guess phase from event patterns.
+
+    Very simple: look for test commands → verify, write/edit → edit,
+    only reads → exploration.
+    """
+    calls = [e for e in events if e.role == "toolCall"]
+    if not calls:
+        return "exploration"
+    # Check for verification hints
+    blob = " ".join(str(e.args.get("command", "")) + " " + (e.tool or "") for e in calls).lower()
+    if any(h in blob for h in ("test", "pytest", "go test", "cargo test", "build", "lint", "vet")):
+        return "verify"
+    if any(e.tool in {"edit", "write", "multiedit", "apply_patch"} for e in calls):
+        return "edit"
+    # Check if all calls are read-only
+    if all(e.tool in {"read", "grep", "find", "list_symbols", "show"} for e in calls):
+        return "exploration"
+    return "stuck"
 
 
 class PhaseDetection:
@@ -18,6 +43,7 @@ class PhaseDetection:
     description = "Classify agent phase: exploration / edit / verify / stuck"
     implemented = True
     dataset = "phase_detection"
+    model_roles = ("chat",)
 
     def prompt(self, sample: Sample) -> list[Message]:
         recent = sample.payload["events"][-12:]
@@ -65,3 +91,10 @@ class PhaseDetection:
             "valid": float(pred.valid),
             "in_vocab": float(got in PHASES) if got else 0.0,
         }
+
+
+# ---------------------------------------------------------------------------
+# Exports
+# ---------------------------------------------------------------------------
+
+__all__ = ["PhaseDetection", "keyword_phase_baseline"]

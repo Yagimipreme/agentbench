@@ -14,6 +14,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.2", "ruff>=0.5"]
+# Local Hugging Face models. Optional because torch is ~2.5GB and most of the
+# harness (Ollama, OpenAI-compatible servers, Anthropic) needs none of it.
+hf = ["torch>=2.4", "transformers>=4.51"]
 
 [project.scripts]
 agentbench = "agentbench.cli:app"
