@@ -32,7 +32,7 @@ makes the trade positive. That is the most valuable answer the tool can give.
 ```
 src/agentbench/
   providers/     one interface; models are config, never code
-  capabilities/  the 10 use cases (3 implemented, 7 stubs that say why)
+  capabilities/  the 11 registered use cases (4 implemented, 7 stubs that say why)
   workloads/     real, timed operations on generated fixtures
   scoring/       top-k, bootstrap CIs, grouped splits, break-even
   datasets/      one adapter per agent harness -> one Event schema
@@ -80,6 +80,8 @@ Config only. `kind` picks the adapter:
 | `openai`, `vllm`, `llamacpp`, `lmstudio`, `codex` | anything OpenAI-shaped |
 | `openrouter` | OpenRouter |
 | `anthropic` | Claude |
+| `hf-embedding` | local Hugging Face bi-encoder |
+| `hf-reranker` | local Hugging Face cross-encoder |
 
 ```toml
 [models."my-model"]
@@ -87,6 +89,10 @@ kind = "vllm"
 model = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
 base_url = "http://localhost:8001/v1"
 ```
+
+Local Hugging Face rankers need `uv sync --extra hf`. Configure them with
+`hf-embedding` or `hf-reranker`; their `device` is `auto`, `cpu`, `gpu`, or
+`cuda:N`. `hybrid:N` is intentionally Ollama-only and rejected for HF models.
 
 ## Trace sources
 

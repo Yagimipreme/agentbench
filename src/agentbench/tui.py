@@ -21,6 +21,7 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.theme import Theme
 from textual.widgets import (
     Button,
     DataTable,
@@ -62,19 +63,46 @@ def _source_count(name: str) -> int:
         return 0
 
 
+# opencode's own palette (packages/tui/src/theme/assets/opencode.json, dark
+# branch) — same peach primary, near-black steps, thin-border look.
+OPENCODE_THEME = Theme(
+    name="opencode",
+    dark=True,
+    primary="#fab283",
+    secondary="#5c9cf5",
+    accent="#9d7cd8",
+    warning="#f5a742",
+    error="#e06c75",
+    success="#7fd88f",
+    foreground="#eeeeee",
+    background="#0a0a0a",
+    surface="#141414",
+    panel="#1e1e1e",
+    variables={
+        "border": "#484848",
+        "border-blurred": "#3c3c3c",
+        "text-muted": "#808080",
+    },
+)
+
+
 class AgentBenchTUI(App):
     CSS = """
-    Screen { layout: vertical; }
+    Screen { layout: vertical; background: $background; }
     #top { height: auto; }
-    #left { width: 42%; height: auto; border: round $accent; padding: 0 1; }
-    #right { width: 1fr; height: auto; border: round $accent; padding: 0 1; }
-    SelectionList { height: 10; }
-    #status { height: 1; color: $accent; padding: 0 1; }
+    #left { width: 42%; height: auto; border: solid $border; background: $panel; padding: 0 1; }
+    #right { width: 1fr; height: auto; border: solid $border; background: $panel; padding: 0 1; }
+    #left:focus-within, #right:focus-within { border: solid $primary; }
+    SelectionList { height: 10; background: $panel; }
+    RadioSet, Select, Input { border: solid $border; background: $surface; }
+    RadioSet:focus, Select:focus, Input:focus { border: solid $primary; }
+    #status { height: 1; color: $primary; background: $surface; padding: 0 1; }
     #progress { height: 1; }
-    #log { height: 8; border: round $primary; }
-    #results { height: 1fr; border: round $success; }
+    #log { height: 8; border: solid $border-blurred; background: $surface; }
+    #results { height: 1fr; border: solid $border-blurred; background: $surface; }
     .hint { color: $text-muted; }
-    Button { margin: 1 0; }
+    Button { margin: 1 0; background: $surface; border: solid $border; }
+    Button.-primary { background: $primary 20%; color: $primary; border: solid $primary; }
     """
     BINDINGS: typing.ClassVar = [
         Binding("q", "quit", "Quit"),
@@ -124,6 +152,8 @@ class AgentBenchTUI(App):
         yield Footer()
 
     def on_mount(self) -> None:
+        self.register_theme(OPENCODE_THEME)
+        self.theme = "opencode"
         self.query_one("#results", DataTable).add_columns("run", "metric", "value")
         self.action_rescan()
         self._sync_tasks()
@@ -151,7 +181,7 @@ class AgentBenchTUI(App):
 
     def _mode(self) -> str:
         rs = self.query_one("#mode", RadioSet)
-        return {0: "cap", 1: "work", 2: "prompt"}[rs.pressed_index]
+        return {0: "cap", 1: "runtime", 2: "replay"}[rs.pressed_index]
 
     def _sync_tasks(self) -> None:
         """Repopulate the task list for the selected mode.
@@ -164,7 +194,7 @@ class AgentBenchTUI(App):
         mode = self._mode()
         if mode == "cap":
             opts = [(n, n) for n in caps.implemented()]
-        elif mode == "work":
+        elif mode == "runtime":
             opts = [(f"{w}/{s}", f"{w}:{s}") for w in sorted(wl.REGISTRY) for s in wl.get(w).sizes]
         else:
             opts = [("(free prompt)", "prompt")]
@@ -197,6 +227,10 @@ class AgentBenchTUI(App):
                 self._run_workload(task, log)
             elif mode == "cap":
                 self._run_capability(task, chosen, log)
+            elif mode == "replay":
+                self._run_replay(task, chosen, log)
+            elif mode == "runtime":
+                self._run_runtime(task, chosen, log)
             else:
                 self._run_prompt(chosen, log)
         except Exception as e:  # noqa: BLE001 - surface it, never kill the app
@@ -321,6 +355,182 @@ class AgentBenchTUI(App):
             self._row(name, "vs a 0.35ms read", "WORTH IT" if be.worth_it else "NET NEGATIVE")
             runner.save({"results": [out]}, RESULTS, task)
         self.call_from_thread(log.write, "[green]done[/]")
+
+    def _run_runtime(self, task: str, chosen: list[str], log: RichLog) -> None:
+        """Run capability with tool runtime measurements display.
+
+        Shows model latency alongside tool operation costs, separated,
+        so the user can see what the predictor costs versus real work.
+        """
+        cap = caps.get(task)
+        try:
+            limit = int(self.query_one("#limit", Input).value or "10")
+        except ValueError:
+            limit = 10
+        source = str(self.query_one("#source", Select).value)
+        self._status(f"loading {source} corpus…")
+        self.call_from_thread(
+            log.write, f"[dim]parsing {source} transcripts → {cap.dataset} samples…[/]"
+        )
+        samples = build_samples(cap.dataset, load_sessions(source))[:limit]
+        if not samples:
+            self.call_from_thread(
+                log.write,
+                f"[red]no {cap.dataset} samples could be built from the {source} corpus[/] — "
+                "try the other trace source",
+            )
+            return
+        n_groups = len({s.group for s in samples})
+        self.call_from_thread(
+            log.write, f"{len(samples)} samples from {n_groups} session(s)"
+        )
+        placement = str(self.query_one("#placement", Select).value)
+        if len(chosen) > 1:
+            self.call_from_thread(
+                log.write,
+                f"[dim]{len(chosen)} models, run one at a time: {', '.join(chosen)}[/]",
+            )
+        for mi, name in enumerate(chosen, 1):
+            prov = self._detected[name].provider(placement)
+            self.call_from_thread(
+                log.write,
+                f"[b]{name}[/] ({mi}/{len(chosen)}) on {task} — "
+                f"{len(samples)} samples, placement={placement}",
+            )
+            t0 = time.perf_counter()
+            hits = [0]
+
+            def progress(i: int, n: int, row: dict, _m=name, _t0=t0, _h=hits, _mi=mi) -> None:
+                _h[0] += int((row.get("scores") or {}).get("top1", 0.0) == 1.0)
+                elapsed = time.perf_counter() - _t0
+                eta = (elapsed / i) * (n - i)
+                self._progress(i, n)
+                self._status(
+                    f"[{_mi}/{len(chosen)}] {_m}  {i}/{n}  {elapsed:.0f}s elapsed  ~{eta:.0f}s left"
+                )
+                flag = " [red]CLIPPED[/]" if row.get("prompt_clipped") else ""
+                err = f" [red]{row['error'][:40]}[/]" if row.get("error") else ""
+                # Show both model latency and tool/runtime cost
+                runtime_cost = row.get("runtime_ms", 0)
+                self.call_from_thread(
+                    log.write,
+                    f"  {i}/{n} latency={row.get('latency_ms', 0):.0f}ms "
+                    f"runtime={runtime_cost:.0f}ms "
+                    f"{'[green]hit' if (row.get('scores') or {}).get('top1') else '[dim]miss'}[/]"
+                    f"{flag}{err}",
+                )
+
+            out = runner.run_capability(prov, cap, samples, on_progress=progress)
+            s = out["summary"]
+            # Display runtime/metric rows
+            for key in ("n", "top1", "top3", "valid", "latency_p50_ms",
+                        "tokens_in_mean", "prompts_clipped", "majority_baseline",
+                        "runtime_ms"):
+                if key in s:
+                    self._row(name, key, str(s[key]))
+            if ci := s.get("top1_ci"):
+                self._row(name, "top1 95% CI", f"{ci[0]:.2f} – {ci[1]:.2f}")
+            if s.get("majority_baseline") is not None and "top1" in s:
+                verdict = "beats it" if s.get("beats_baseline") else "WORSE than always guessing"
+                self._row(name, "vs majority class",
+                          f"{s['top1']:.2f} vs {s['majority_baseline']:.2f} ({verdict})")
+            be = BreakEven(
+                hit_rate=s.get("top1", 0.0),
+                saved_per_hit_ms=0.35,
+                predictor_latency_ms=s.get("latency_p50_ms", 0.0),
+            )
+            self._row(name, "vs a 0.35ms read", "WORTH IT" if be.worth_it else "NET NEGATIVE")
+            runner.save({"results": [out]}, RESULTS, task)
+        self.call_from_thread(log.write, "[green]done[/]")
+
+    def _run_replay(self, task: str, chosen: list[str], log: RichLog) -> None:
+        """Run the replay substrate for a capability.
+
+        Inserts the capability predictor into the recorded trajectory and measures
+        whether it actually saves time or improves outcomes.
+
+        Shows: prediction quality, runtime cost, replay delta (T_baseline - T_with_predictor),
+        and net gain/loss.
+        """
+        from . import replay as rmod
+
+        cap_name = task
+        cap = caps.REGISTRY.get(cap_name)
+        if cap is None:
+            self.call_from_thread(
+                log.write,
+                f"[red]unknown capability: {cap_name}[/]",
+            )
+            return
+        # Ensure at least one model is selected
+        chosen = [
+            n
+            for n in chosen
+            if self._probes.get(n, type("Probe", (), {"roles": set()})()).roles
+        ]
+        if not chosen:
+            self.call_from_thread(
+                log.write, "[red]select at least one model first[/]"
+            )
+            return
+        # Load source corpus
+        source = str(self.query_one("#source", Select).value)
+        from pathlib import Path
+        from agentbench.datasets.pi_traces import sessions as pi_sessions
+
+        root = Path(".").resolve()
+        all_sessions = list(pi_sessions(root))
+        sessions = all_sessions[:2] if all_sessions else []
+        if not sessions:
+            self.call_from_thread(
+                log.write, "[red]no pi sessions found — replay needs trace data[/]"
+            )
+            return
+        from agentbench.datasets import build_samples
+
+        samples = build_samples(cap.dataset, sessions)[: int(self.query_one("#limit", Input).value or "10")]
+        if not samples:
+            self.call_from_thread(
+                log.write, f"[red]no {cap.dataset} samples could be built[/]"
+            )
+            return
+        # Run replay substrate (no provider = baseline estimates)
+        try:
+            result = rmod.run_replay_substrate(samples, cap, provider=None)
+            summary = result.get("summary", {})
+            results = result.get("results", [])
+            # Display summary
+            self._row(cap_name, "n", str(summary.get("n", 0)))
+            self._row(cap_name, "mean_delta_ms", f"{summary.get('mean_delta_ms', 0):.1f}")
+            self._row(cap_name, "median_delta_ms", f"{summary.get('median_delta_ms', 0):.1f}")
+            self._row(cap_name, "mean_runtime_ms", f"{summary.get('mean_runtime_ms', 0):.1f}")
+            self._row(cap_name, "mean_top1", f"{summary.get('mean_top1', 0):.2f}")
+            self._row(cap_name, "net_gain_pct", f"{summary.get('net_gain_pct', 0):.1f}%")
+            # Display per-result detail rows
+            for i, rr in enumerate(results[:5]):
+                delta = rr.get("replay_delta_ms", 0)
+                gain = " [green]GAIN[/]" if rr.get("net_gain") else " [red]LOSS[/]"
+                avoided = rr.get("avoided_ops", 0)
+                avoided_detail = ", ".join(rr.get("avoided_detail", [])) if rr.get("avoided_detail") else ""
+                self._row(
+                    cap_name,
+                    f"result[{i}]_detail",
+                    f"delta={delta:.1f}ms {gain} avoided={avoided}{' [' + avoided_detail + ']' if avoided_detail else ''}",
+                )
+            # Detailed row for first result with full breakdown
+            if results:
+                r = results[0]
+                delta = r.get("replay_delta_ms", 0)
+                avoided = r.get("avoided_ops", 0)
+                net_gain = r.get("net_gain", False)
+                avoided_detail = ", ".join(r.get("avoided_detail", [])) if r.get("avoided_detail") else ""
+                components = []
+                if avoided_detail:
+                    components.append(f"avoided_detail={avoided_detail}")
+                components.append(f"net_gain={net_gain}")
+                self._row(cap_name, "details", f"delta={delta:.1f}ms, {', '.join(components)}")
+        except Exception as e:  # noqa: BLE001
+            self.call_from_thread(log.write, f"[red]replay error: {type(e).__name__}: {e}[/]")
 
     def _run_prompt(self, chosen: list[str], log: RichLog) -> None:
         text = self.query_one("#prompt", Input).value.strip()

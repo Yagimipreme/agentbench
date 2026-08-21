@@ -321,7 +321,7 @@ def test_each_capability_scores_a_correct_answer_as_one():
         cap.prompt(s)  # must not raise on its own payload shape
 
         if name == "phase_detection":
-            text = '{"phase":"%s"}' % s.label
+            text = f'{{"phase":"{s.label}"}}'
         elif name == "next_action_open":
             import json
 
@@ -329,7 +329,7 @@ def test_each_capability_scores_a_correct_answer_as_one():
             text = json.dumps({"ranked": [{"tool": tool, "args": json.loads(args)}]})
         else:
             idx = s.payload["candidates"].index(s.label)
-            text = '{"ranked":[%d]}' % idx
+            text = f'{{"ranked":[{idx}]}}'
 
         score = cap.score(cap.parse(text), s)
         assert score["top1"] == 1.0, f"{name}: a correct answer scored {score}"

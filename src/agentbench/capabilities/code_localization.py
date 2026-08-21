@@ -17,6 +17,14 @@ class CodeLocalization:
     description = "Rank candidate files/symbols by relevance to a task"
     implemented = True
     dataset = "code_localization"
+    model_roles = ("chat", "embedding", "reranking")
+
+    def query_and_documents(self, sample: Sample) -> tuple[str, list[str]]:
+        """The task text is the query, the candidate locations the documents.
+
+        This is the canonical reranker shape, and the capability where a
+        compact cross-encoder is most likely to beat a large generator."""
+        return (sample.payload["task"], sample.payload["candidates"])
 
     def prompt(self, sample: Sample) -> list[Message]:
         cands = sample.payload["candidates"]
@@ -58,3 +66,27 @@ class CodeLocalization:
         # flattens away — and for localization, near-misses are the whole story.
         s["mrr"] = 1.0 / s["rank"] if s["rank"] else 0.0
         return s
+
+
+# ---------------------------------------------------------------------------
+# Baselines (mandatory per taxonomy)
+# ---------------------------------------------------------------------------
+
+def code_localization_keyword_baseline(task: str, candidates: list[str]) -> list[str]:
+    """Keyword-based code localization baseline: rank candidates by task keyword overlap.
+
+    Very simple: score each candidate by how many task words appear in its path,
+    then return top-k.
+    """
+    task_words = set(task.lower().split())
+    scored = []
+    for c in candidates:
+        c_words = set(c.lower().split())
+        overlap = len(task_words & c_words)
+        scored.append((overlap, c))
+    scored.sort(key=lambda x: -x[0])
+    return [c for _, c in scored]
+
+
+# Export baseline
+__all__ = ['CodeLocalization', 'code_localization_keyword_baseline']

@@ -18,6 +18,8 @@ DEFAULT_VERSION = "2023-06-01"
 
 
 class AnthropicProvider:
+    roles = ("chat",)
+
     def __init__(
         self,
         name: str,

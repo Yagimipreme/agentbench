@@ -40,3 +40,20 @@ model = "deepseek/deepseek-chat"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
 enabled = false
+
+# ── Local Hugging Face ranking models (requires `uv sync --extra hf`) ──────
+# These run directly from the Hugging Face cache. `device` accepts auto, cpu,
+# gpu (CUDA), or cuda:N; Ollama-only hybrid:N placement is deliberately invalid.
+[models."qwen-embed"]
+kind = "hf-embedding"
+model = "Qwen/Qwen3-Embedding-0.6B"
+device = "auto"
+pooling = "last_token"
+enabled = false
+
+[models."qwen-rerank"]
+kind = "hf-reranker"
+model = "Qwen/Qwen3-Reranker-0.6B"
+device = "auto"
+protocol = "qwen3"
+enabled = false

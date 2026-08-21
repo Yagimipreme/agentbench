@@ -16,6 +16,8 @@ from .base import Completion, Message
 
 
 class OllamaProvider:
+    roles = ("chat",)
+
     def __init__(
         self,
         name: str,
@@ -133,12 +135,11 @@ def _num_gpu_for(placement: str) -> int | None:
         return 0
     if p == "gpu":
         return 999
-    if p.startswith("hybrid"):
-        _, _, n = p.partition(":")
-        try:
-            return max(0, int(n))
-        except ValueError:
-            return None
+    if p.startswith("hybrid:"):
+        n = p.removeprefix("hybrid:")
+        if not n.isdecimal():
+            raise ValueError(f"unknown placement {placement!r} (auto|cpu|gpu|hybrid:N)")
+        return int(n)
     raise ValueError(f"unknown placement {placement!r} (auto|cpu|gpu|hybrid:N)")
 
 
